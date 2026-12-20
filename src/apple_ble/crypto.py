@@ -13,7 +13,7 @@ from dataclasses import dataclass
 
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
-from .parser import ENCRYPTED_SLICE
+from .parser import ENCRYPTED_SLICE, parse_proximity_pairing
 
 
 def parse_key(text: str) -> bytes:
@@ -49,6 +49,8 @@ class DecryptedStatus:
     Battery values are exact percentages (0-100) or None (0xFF / not present).
     ``host_suffix`` is the last 3 bytes of the BT address of the host the
     AirPods are connected to (e.g. ``"BC:CF:27"``), or None when not connected.
+    ``device_suffix`` is the last 3 bytes of the AirPods' own classic BT
+    address (populated in-case on AirPods Pro 3), or None when absent/zero.
     """
 
     left_battery: int | None
@@ -59,12 +61,50 @@ class DecryptedStatus:
     case_charging: bool
     host_suffix: str | None
     raw: bytes
+    device_suffix: str | None = None
 
 
 def _pct(b: int) -> tuple[int | None, bool]:
     # bit7 = charging, low 7 bits = percent; 0x7F/0xFF = absent (hardware-verified).
     value = b & 0x7F
     return (value if value <= 100 else None), bool(b & 0x80) and value <= 100
+
+
+def _suffix(raw: bytes) -> str | None:
+    return None if raw in (b"\x00\x00\x00", b"\xff\xff\xff") else raw.hex(":").upper()
+
+
+def _matches_clear(
+    data: bytes,
+    *,
+    flipped: bool,
+    left: tuple[int | None, bool],
+    right: tuple[int | None, bool],
+    case: tuple[int | None, bool],
+    dec_bytes: tuple[int, int, int],
+) -> bool:
+    """Verify decrypted battery/charging bytes agree with the clear advert header.
+
+    On AirPods Pro 3 in-case adverts, ``dec[7:10]`` carries the AirPods' own BT
+    address suffix instead of ``00:00:00``. Cross-checking against the clear
+    deciles (floored 10% steps) and charging bits catches wrong-key noise.
+    """
+    clear = parse_proximity_pairing(data)
+    if clear is None or clear.flipped != flipped:
+        return False
+    pairs = (
+        (left, (clear.left_battery, clear.left_charging), dec_bytes[0]),
+        (right, (clear.right_battery, clear.right_charging), dec_bytes[1]),
+        (case, (clear.case_battery, clear.case_charging), dec_bytes[2]),
+    )
+    for (pct, chg), (clear_pct, clear_chg), raw_b in pairs:
+        if clear_pct is None:
+            if raw_b not in (0x7F, 0xFF):
+                return False
+        else:
+            if pct is None or (pct // 10) * 10 != clear_pct or chg != clear_chg:
+                return False
+    return True
 
 
 def decrypt_status(data: bytes, enc_key: bytes, *, flipped: bool) -> DecryptedStatus | None:
@@ -78,13 +118,22 @@ def decrypt_status(data: bytes, enc_key: bytes, *, flipped: bool) -> DecryptedSt
     if len(block) != 16:
         return None
     dec = _aes_ecb(enc_key, block, decrypt=True)
-    # A wrong key yields noise; the three always-zero bytes catch that.
-    if dec[7:10] != b"\x00\x00\x00":
-        return None
     first, second = _pct(dec[1]), _pct(dec[2])
     (left, lc), (right, rc) = (second, first) if flipped else (first, second)
     case, cc = _pct(dec[3])
-    host = dec[4:7]
+    left_b, right_b = (dec[2], dec[1]) if flipped else (dec[1], dec[2])
+    # A wrong key yields noise; accept either the zero padding seen out-of-case
+    # (and on older models) or a strict match against the clear header (needed
+    # for AirPods Pro 3 in-case adverts where dec[7:10] is the device suffix).
+    if dec[7:10] != b"\x00\x00\x00" and not _matches_clear(
+        data,
+        flipped=flipped,
+        left=(left, lc),
+        right=(right, rc),
+        case=(case, cc),
+        dec_bytes=(left_b, right_b, dec[3]),
+    ):
+        return None
     return DecryptedStatus(
         left_battery=left,
         right_battery=right,
@@ -92,6 +141,7 @@ def decrypt_status(data: bytes, enc_key: bytes, *, flipped: bool) -> DecryptedSt
         left_charging=lc,
         right_charging=rc,
         case_charging=cc,
-        host_suffix=None if host in (b"\x00\x00\x00", b"\xff\xff\xff") else host.hex(":").upper(),
+        host_suffix=_suffix(dec[4:7]),
         raw=dec,
+        device_suffix=_suffix(dec[7:10]),
     )

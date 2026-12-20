@@ -104,3 +104,35 @@ def test_hardware_charging():
     d = _status("1387a71100")  # right advertising (flipped), left charging in case
     assert (d.left_charging, d.right_charging, d.case_charging) == (True, False, False)
     assert (d.left_battery, d.right_battery) == (80, 70)
+
+
+def test_decrypt_airpods_pro_3_in_case_with_device_suffix():
+    # Hardware-verified AirPods Pro 3 in-case layout (left in ear 79%, right in
+    # case 80% charging, case 100%, flipped=True). dec[7:10] carries the AirPods'
+    # own BT address suffix rather than 00:00:00 (addresses anonymized here).
+    key = os.urandom(16)
+    clear = bytes.fromhex("071901272053789a310004")
+    plain = bytes.fromhex("14" "d0" "4f" "64" "aabbcc" "112233" "0610" "9d264e83")
+    adv = clear + _aes(key, plain)
+    st = decrypt_status(adv, key, flipped=True)
+    assert st is not None
+    assert (st.left_battery, st.right_battery, st.case_battery) == (79, 80, 100)
+    assert (st.left_charging, st.right_charging, st.case_charging) == (False, True, False)
+    assert st.host_suffix == "AA:BB:CC"
+    assert st.device_suffix == "11:22:33"
+    # Wrong key is still rejected.
+    assert decrypt_status(adv, os.urandom(16), flipped=True) is None
+
+
+def test_decrypt_airpods_pro_3_out_of_case_zero_device_suffix():
+    # Hardware-verified AirPods Pro 3 both-in-ears layout (flipped=True):
+    # dec[7:10] is 00:00:00 -> device_suffix is None.
+    key = os.urandom(16)
+    clear = bytes.fromhex("07190127200b788f110004")
+    plain = bytes.fromhex("54" "50" "4f" "ff" "aabbcc" "000000" "0615" "3b5807ca")
+    st = decrypt_status(clear + _aes(key, plain), key, flipped=True)
+    assert st is not None
+    assert (st.left_battery, st.right_battery, st.case_battery) == (79, 80, None)
+    assert (st.left_charging, st.right_charging, st.case_charging) == (False, False, False)
+    assert st.host_suffix == "AA:BB:CC"
+    assert st.device_suffix is None

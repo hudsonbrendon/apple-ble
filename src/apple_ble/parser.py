@@ -42,7 +42,8 @@ def parse_proximity_pairing(data: bytes) -> AirPodsData | None:
     if len(hexstr) < const.PROXIMITY_PAIRING_HEX_LEN:
         return None
 
-    model = const.MODEL_BY_CHAR.get(hexstr[const.IDX_MODEL], "AirPods")
+    model_id = data[3] | data[4] << 8
+    model = const.MODEL_BY_ID.get(model_id, "AirPods")
 
     flipped = _is_flipped(hexstr)
     left_idx = const.IDX_RIGHT_NOFLIP if flipped else const.IDX_LEFT_NOFLIP
@@ -76,7 +77,7 @@ def parse_proximity_pairing(data: bytes) -> AirPodsData | None:
         left_charging=left_charging,
         right_charging=right_charging,
         case_charging=case_charging,
-        model_id=data[3] | data[4] << 8,
+        model_id=model_id,
         flipped=flipped,
         left_in_ear=left_in_ear,
         right_in_ear=right_in_ear,

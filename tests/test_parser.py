@@ -79,6 +79,7 @@ def test_public_api_exports():
     assert hasattr(apple_ble, "parse_proximity_pairing")
     assert hasattr(apple_ble, "AirPodsData")
     assert apple_ble.APPLE_MANUFACTURER_ID == 76
+    assert apple_ble.MODEL_BY_ID[0x2027] == "AirPods Pro 3"
 
 
 def _make_hexstr(charge_nibble: str, left_nibble: str = "9", right_nibble: str = "a",
@@ -171,3 +172,51 @@ def test_real_hardware_airpods_pro_2():
     assert data.left_charging is False
     assert data.right_charging is False
     assert data.case_charging is False
+
+
+def test_real_hardware_airpods_pro_3():
+    # Clear 11-byte headers captured live from real AirPods Pro 3 (model bytes
+    # 0x27 0x20 -> 0x2027) across case/lid/in-ear states; trailing 16B zeroed.
+    # (clear_hex, flipped, L%, R%, C%, L_chg, R_chg, C_chg, L_ear, R_ear, in_case, lid)
+    cases = [
+        ("07190127203587ba110004", False, 70, 80, 100, True, True, False, False, False, 2, True),
+        ("07190127205578ba110004", True, 70, 80, 100, True, True, False, False, False, 2, True),
+        ("07190127205578ba390004", True, 70, 80, 100, True, True, False, False, False, 2, False),
+        ("07190127203587ba390004", False, 70, 80, 100, True, True, False, False, False, 2, False),
+        ("071901272051789a110004", True, 70, 80, 100, False, True, False, False, False, 1, True),
+        ("07190127203187aa110004", False, 70, 80, 100, False, True, False, False, False, 1, True),
+        ("071901272053789a310004", True, 70, 80, 100, False, True, False, True, False, 1, True),
+        ("07190127203387aa110004", False, 70, 80, 100, False, True, False, True, False, 1, True),
+        ("071901272023878f110004", False, 70, 80, None, False, False, False, True, False, 0, None),
+        ("07190127200b788f110004", True, 70, 80, None, False, False, False, True, True, 0, None),
+    ]
+    for clear_hex, flipped, lb, rb, cb, lc, rc, cc, le, re_, n, lid in cases:
+        data = parse_proximity_pairing(bytes.fromhex(clear_hex) + bytes(16))
+        assert data is not None, clear_hex
+        assert data.model == "AirPods Pro 3", clear_hex
+        assert data.model_id == 0x2027, clear_hex
+        assert data.flipped is flipped, clear_hex
+        assert (data.left_battery, data.right_battery, data.case_battery) == (lb, rb, cb), clear_hex
+        assert (data.left_charging, data.right_charging, data.case_charging) == (lc, rc, cc), clear_hex
+        assert (data.left_in_ear, data.right_in_ear, data.pods_in_case, data.lid_open) == (
+            le, re_, n, lid
+        ), clear_hex
+
+
+def test_model_id_avoids_low_nibble_collisions():
+    # 0x2017 (Beats Studio Pro) shares low nibble '7' with AirPods Pro 3 (0x2027),
+    # and 0x201F (AirPods Max USB-C) shares low nibble 'f' with AirPods 2 (0x200F).
+    beats_studio_pro = parse_proximity_pairing(bytes.fromhex("07190117207589f7520004" + "00" * 16))
+    assert beats_studio_pro is not None
+    assert beats_studio_pro.model_id == 0x2017
+    assert beats_studio_pro.model == "AirPods"
+
+    max_usbc = parse_proximity_pairing(bytes.fromhex("0719011f207589f7520004" + "00" * 16))
+    assert max_usbc is not None
+    assert max_usbc.model_id == 0x201F
+    assert max_usbc.model == "AirPods Max"
+
+    pro2_usbc = parse_proximity_pairing(bytes.fromhex("07190124207589f7520004" + "00" * 16))
+    assert pro2_usbc is not None
+    assert pro2_usbc.model_id == 0x2024
+    assert pro2_usbc.model == "AirPods Pro 2"
